@@ -1450,7 +1450,11 @@ function shelfRow(b, meta, prog, skeleton) {
     progressLine = `已读至第 ${prog.page}/${meta.totalPages} 页 · 共 ${total} 章`;
   else progressLine = total ? `${readNo}章/${total}章` : `已读 ${readNo} 章`;
 
-  const updateLine = meta && meta.update ? esc(meta.update) : '';
+  const author = (meta && meta.author) || b.author || '';
+  const updateParts = [];
+  if (meta && meta.update) updateParts.push(esc(meta.update));
+  if (author) updateParts.push(esc(author));
+  const updateLine = updateParts.join(' · ');
   const latestLine = meta && meta.latestName ? '最新：' + esc(meta.latestName) : '';
   const contHref = continueTarget(b, meta, prog);
 

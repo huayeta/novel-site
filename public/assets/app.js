@@ -1459,7 +1459,7 @@ function shelfRow(b, meta, prog, skeleton) {
   const contHref = continueTarget(b, meta, prog);
 
   return `<div class="shelf-item" data-id="${esc(b.id)}" data-src="${esc(src)}">
-    <a class="cover-link" href="${BASE}/book.html?src=${encodeURIComponent(src)}&id=${encodeURIComponent(b.id)}">${coverEl(b)}</a>
+    <a class="cover-link" href="${contHref}">${coverEl(b)}</a>
     <div class="shelf-main">
       <div class="shelf-top">
         <a class="shelf-title" href="${BASE}/book.html?src=${encodeURIComponent(src)}&id=${encodeURIComponent(b.id)}">${esc(b.title)}</a>
@@ -1479,8 +1479,9 @@ function historyRow(h) {
   const src = h.src || curSrc;
   const t = timeAgo(h.ts);
   const hid = encodeURIComponent(h.id);
+  const readUrl = `${BASE}/read.html?src=${encodeURIComponent(src)}&bid=${hid}&cid=${encodeURIComponent(h.cid || '')}${h.page ? '&page=' + encodeURIComponent(h.page) : ''}`;
   return `<div class="shelf-item" data-id="${esc(h.id)}" data-src="${esc(src)}">
-    <a class="cover-link" href="${BASE}/book.html?src=${encodeURIComponent(src)}&id=${hid}">${coverEl(h)}</a>
+    <a class="cover-link" href="${readUrl}">${coverEl(h)}</a>
     <div class="shelf-main">
       <div class="shelf-top">
         <a class="shelf-title" href="${BASE}/book.html?src=${encodeURIComponent(src)}&id=${hid}">${esc(h.title)}</a>

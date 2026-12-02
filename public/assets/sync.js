@@ -156,6 +156,9 @@
     }
 
     var merged = mergeState(local, remote);
+    // 合并是并集，可能把另一台设备上已过期的墓碑又拉回来；这里再回收一次，
+    // 保证推上去的是清理后的状态，否则每次 GET 都会让本地 GC 白做。
+    if (global.qjPrune) { try { global.qjPrune(merged); } catch (e) {} }
     // 只有远端确实带来了本地没有的内容才算「有变化」；409 重试时沿递归累积，
     // 避免某次重试因本地已被写回而把早先的变化判丢。
     var changed = !!changedAcc || stateSignature(merged) !== stateSignature(local);

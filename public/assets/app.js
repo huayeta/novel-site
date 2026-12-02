@@ -97,6 +97,15 @@ const HIST_MAX = 80;
 const READER_DEFAULT = { fs: 19, lh: 1.8, theme: 'day' };
 const LH_OPTIONS = [1.6, 1.8, 2.0];
 
+// ---- 墓碑回收（GC）----
+// 墓碑保留 180 天：超过窗口的删除记录才物理清除，附属数据一并级联。
+// 代价：离线超过 180 天的设备再上线，可能把已删除的书推回来（可接受）。
+// 同一设备最多每 24h 跑一次（qj_gc_at 记录上次执行时间）。
+const GC_DAYS = 180;
+const GC_MS = GC_DAYS * 24 * 3600 * 1000;
+const GC_INTERVAL = 24 * 3600 * 1000;
+const GC_KEY = 'qj_gc_at';
+
 function entityKey(src, id) { return (src || DEFAULT_SRC) + ':' + String(id); }
 
 function defaultState() {
@@ -125,6 +134,8 @@ function loadState() {
   if (!s.progress || typeof s.progress !== 'object' || Array.isArray(s.progress)) s.progress = {};
   if (!s.seen || typeof s.seen !== 'object' || Array.isArray(s.seen)) s.seen = {};
   if (!Array.isArray(s.history)) s.history = [];
+  // 防御性封顶：手改过的 sync 文件 / 老数据不让历史无限长
+  else if (s.history.length > HIST_MAX) s.history = s.history.slice(0, HIST_MAX);
   if (!s.reader || typeof s.reader !== 'object') s.reader = { ...READER_DEFAULT };
   _state = s;
   return s;
@@ -197,6 +208,9 @@ function statusBadge(s) {
 }
 
 function setProgress(src, bid, cid, title, page) {
+  // 只为「已收藏」的书保留进度：搜索/分类点进来随便看看不产生残留数据。
+  // 未收藏时的续读靠历史记录（history 条目自带 cid）兜底。
+  if (!isBookmarked(src, bid)) return;
   const s = loadState();
   const k = entityKey(src, bid);
   const o = { cid, title: title || '', ts: Date.now() };
@@ -308,6 +322,11 @@ function toggleBookmark(b) {
   if (i >= 0) list.splice(i, 1);
   else list.unshift({ src, id: b.id, title: b.title, author: b.author, cover: b.cover });
   saveBookmarks(list);
+  // 取消收藏：与书架「移出」保持同一套清理（基线墓碑 + 本地元数据缓存）
+  if (i >= 0) {
+    clearSeenLatest(src, b.id);
+    delShelfMeta(src, b.id);
+  }
   return i < 0; // true=已收藏
 }
 function removeBookmark(src, id) {
@@ -319,6 +338,7 @@ function removeBookmark(src, id) {
     list.splice(i, 1);
     saveBookmarks(list);
     clearSeenLatest(src || DEFAULT_SRC, id); // 移出书架清掉基线，重新收藏后从「首次看见」开始
+    delShelfMeta(src || DEFAULT_SRC, id);   // 本地元数据缓存（含完整 payload）一并清掉
   }
 }
 
@@ -508,6 +528,8 @@ function getSeenLatest(src, id) {
 }
 function markSeenLatest(src, id, cid) {
   if (!cid) return;
+  // 基线只对书架里的书有意义（「更新」徽标只在书架行渲染），未收藏的不记。
+  if (!isBookmarked(src, id)) return;
   const s = loadState();
   const k = entityKey(src, id);
   const old = s.seen[k];
@@ -1602,6 +1624,14 @@ function setShelfMeta(src, id, meta, full) {
   pruneShelfFull(map);
   saveShelfMetaStore(map);
 }
+// 删除单本书的元数据缓存（移出书架 / 取消收藏时调用）
+function delShelfMeta(src, id) {
+  const map = loadShelfMetaStore();
+  const k = entityKey(src, id);
+  if (!(k in map)) return;
+  delete map[k];
+  saveShelfMetaStore(map);
+}
 // 门控核心：命中即「不请求」
 function isBookFresh(e) {
   if (!e || !e.meta) return false;
@@ -2087,9 +2117,83 @@ async function shelfPage() {
   }
 }
 
+// ============ 墓碑回收（GC）============
+// 账号下的删除一律写墓碑（靠 ts 在云端合并时赢过旧数据），墓碑满了才真正物理删除。
+// 拿不到年龄（ts 缺失/为 0）的条目一律跳过：宁可变胖，也不误删。
+function gcState(s, now) {
+  now = now || Date.now();
+  const out = { books: 0, candidates: 0, progress: 0, seen: 0 };
+  const expired = (e) => {
+    const ts = (e && (e.ts || e.addedAt)) || 0;
+    return ts > 0 && now - ts > GC_MS;
+  };
+  const live = (k) => s.books[k] && !s.books[k].deleted;
+
+  // ① 书墓碑满 180 天 → 物理删，并级联清掉进度 / 基线 / 本地元数据缓存
+  Object.keys(s.books).forEach((k) => {
+    const b = s.books[k];
+    if (!b || !b.deleted || !expired(b)) return;
+    delete s.books[k];
+    delete s.progress[k];
+    delete s.seen[k];
+    if (b.src && b.id) delShelfMeta(b.src, b.id);
+    out.books++;
+  });
+
+  // ② 备选墓碑满 180 天 → 物理删（与书架各自独立，互不牵连）
+  Object.keys(s.candidates).forEach((k) => {
+    const c = s.candidates[k];
+    if (!c || !c.deleted || !expired(c)) return;
+    delete s.candidates[k];
+    out.candidates++;
+  });
+
+  // ③ 附属数据（书不在书架时）
+  //    seen：没有任何消费方（徽标只在书架行渲染），立即删；重新收藏时 ensureBaseline 会静默重建。
+  //    progress：留 180 天宽限——删了又加回来还能接着读；过期后自然消失。
+  Object.keys(s.seen).forEach((k) => {
+    if (live(k)) return;
+    delete s.seen[k];
+    out.seen++;
+  });
+  Object.keys(s.progress).forEach((k) => {
+    if (live(k) || !expired(s.progress[k])) return;
+    delete s.progress[k];
+    out.progress++;
+  });
+
+  return out;
+}
+
+function gcDue() {
+  const last = Number(localStorage.getItem(GC_KEY) || 0);
+  return !last || Date.now() - last > GC_INTERVAL;
+}
+
+function runGC() {
+  if (!gcDue()) return null;
+  let r;
+  try {
+    r = gcState(loadState());
+  } catch (e) {
+    console.warn('[gc] failed', e);
+    return null;
+  }
+  const total = r.books + r.candidates + r.progress + r.seen;
+  if (total > 0) saveState(); // 有变化才落盘；书架页随后会把清理后的状态同步上去
+  try { localStorage.setItem(GC_KEY, String(Date.now())); } catch (e) {}
+  return r;
+}
+// 控制台手动触发：qjGC()
+window.qjGC = runGC;
+// 给云同步用：合并完远端数据后再回收一次，避免一次 GET 把刚清掉的墓碑又拉回来
+window.qjPrune = (s) => gcState(s || loadState(), Date.now());
+
 // 分发：解析真实默认源后再启动各页面，保证 ?src= 缺省时用后端同一默认源
 document.addEventListener('DOMContentLoaded', async () => {
   await resolveDefaultSource();
+  // 先回收墓碑/存量孤儿，再渲染与同步：保证推上云的永远是清理后的数据
+  runGC();
   const page = document.body.dataset.page;
   const map = {
     home: homePage,

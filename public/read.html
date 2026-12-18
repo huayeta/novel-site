@@ -15,11 +15,21 @@
       <button id="fsMinus" type="button" aria-label="减小字号">A−</button>
       <button id="fsPlus" type="button" aria-label="增大字号">A＋</button>
       <button id="lhBtn" type="button">行距</button>
+      <button id="fsReset" type="button" title="字号、行距恢复默认（19px / 1.8）">恢复默认</button>
+      <button id="asBtn" type="button" aria-pressed="false" title="自动滚动（再点暂停）">自动滚动</button>
       <button id="themeDay" type="button">日间</button>
       <button id="themeNight" type="button">夜间</button>
       <button id="themeEye" type="button">护眼</button>
     </div>
     <div class="content" id="content"><div class="empty">加载中…</div></div>
+  </div>
+
+  <div class="as-bar" id="asBar" hidden role="group" aria-label="自动滚动控制">
+    <button type="button" id="asSlower" aria-label="减速">−</button>
+    <span class="as-speed" id="asSpeed">中</span>
+    <button type="button" id="asFaster" aria-label="加速">＋</button>
+    <button type="button" id="asPlay" aria-label="暂停">⏸</button>
+    <button type="button" id="asClose" class="as-close" aria-label="关闭自动滚动">✕</button>
   </div>
 
   <nav class="reader-nav" id="readerNav"></nav>

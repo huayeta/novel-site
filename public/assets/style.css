@@ -207,6 +207,24 @@ a.logo { color: inherit; text-decoration: none; }
 .reader-tools button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
 .reader .content p { font-size: var(--reader-fs, 19px); line-height: var(--reader-lh, 1.9); }
 
+/* 自动滚动控制条：固定在下部导航之上，避免挡住正文最后一行 */
+.as-bar {
+  position: fixed; right: 12px; bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  z-index: 40; display: flex; align-items: center; gap: 2px; padding: 4px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 999px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .16);
+}
+.as-bar[hidden] { display: none; }
+.as-bar button {
+  width: 34px; height: 30px; border: 0; border-radius: 999px; cursor: pointer;
+  background: transparent; color: var(--text); font-size: 15px; line-height: 1;
+}
+.as-bar button:active { background: rgba(127, 127, 127, .18); }
+.as-bar .as-speed { min-width: 42px; text-align: center; font-size: 12px; color: var(--muted); }
+.as-bar .as-close { color: var(--muted); font-size: 13px; }
+/* 控制条出现时给正文多留一截底部空间，滚到末尾时最后几行不被压住 */
+body.as-on .reader { padding-bottom: 150px; }
+
 /* 阅读器主题（日间默认；夜间/护眼作用于阅读页 html[data-theme]） */
 html[data-theme="night"] { background: #16181d; --bg:#16181d; --card:#1f2330; --text:#c8ccd4; --muted:#8b93a3; --border:#2a2f3a; --primary:#8aa0ff; }
 html[data-theme="night"] body { background: #16181d; color: #c8ccd4; }

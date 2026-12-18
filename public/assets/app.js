@@ -94,8 +94,12 @@ function qs() {
 const STATE_KEY = 'qingjian_userdata';
 const STATE_VERSION = 2;
 const HIST_MAX = 80;
-const READER_DEFAULT = { fs: 19, lh: 1.8, theme: 'day' };
+const READER_DEFAULT = { fs: 19, lh: 1.8, theme: 'day', as: 18 };
 const LH_OPTIONS = [1.6, 1.8, 2.0];
+// 自动滚动速度档位（px/s）。按 19px 字号、1.8 行距折算：18px/s ≈ 每分钟 540 字，
+// 大致是中文默读的常速；两端留出「精读」和「扫读」的余量。
+const AS_SPEEDS = [5, 8, 12, 18, 26, 38, 55];
+const AS_LABELS = ['最慢', '很慢', '慢', '中', '快', '很快', '最快'];
 
 // ---- 墓碑回收（GC）----
 // 墓碑保留 180 天：超过窗口的删除记录才物理清除，附属数据一并级联。
@@ -1198,6 +1202,41 @@ async function readPage() {
   }
   let curPage = 1;
 
+  // ---------- 自动滚动：状态与「停下」提前定义，翻章 / 后退时随时能停 ----------
+  // 速度档位见 AS_SPEEDS，asLevel 指向当前档；rAF 步进在下面「自动滚动」小节。
+  let asRunning = false;
+  let asRaf = 0;
+  let asLast = 0;
+  let asAcc = 0;
+  let asLevel = 3;
+  const asEl = (id) => document.getElementById(id);
+  function syncAsUI() {
+    const btn = asEl('asBtn');
+    if (btn) {
+      btn.classList.toggle('active', asRunning);
+      btn.setAttribute('aria-pressed', asRunning ? 'true' : 'false');
+      btn.textContent = asRunning ? '暂停滚动' : '自动滚动';
+    }
+    const play = asEl('asPlay');
+    if (play) {
+      play.textContent = asRunning ? '⏸' : '▶';
+      play.setAttribute('aria-label', asRunning ? '暂停' : '继续');
+    }
+    const sp = asEl('asSpeed');
+    if (sp) sp.textContent = AS_LABELS[asLevel] || '';
+  }
+  function stopAutoScroll(keepBar) {
+    asRunning = false;
+    if (asRaf) cancelAnimationFrame(asRaf);
+    asRaf = 0; asLast = 0; asAcc = 0;
+    syncAsUI();
+    if (!keepBar) {
+      const bar = asEl('asBar');
+      if (bar) bar.hidden = true;
+      document.body.classList.remove('as-on');
+    }
+  }
+
   // 可变阅读状态（翻章时由 syncChrome 更新）
   let cid = null;
   let idx = -1;
@@ -1255,6 +1294,7 @@ async function readPage() {
   let navigating = false;
   async function goToChapter(newCid, { push = true } = {}) {
     if (!newCid || newCid === cid || navigating) return;
+    stopAutoScroll(true); // 翻章先停自动滚动；控制条留着，点 ▶ 可继续
     if (data.chapters.findIndex((c) => c.cid === newCid) < 0) {
       // 分页源：当前已加载页中找不到，尝试逐页定位（深链 / 前进后退跨页场景）
       if (pager) {
@@ -1399,10 +1439,91 @@ async function readPage() {
   bind('fsMinus', () => { rs.fs = Math.max(15, rs.fs - 1); saveReaderSettings(rs); applyReaderSettings(rs); });
   bind('fsPlus', () => { rs.fs = Math.min(28, rs.fs + 1); saveReaderSettings(rs); applyReaderSettings(rs); });
   bind('lhBtn', () => { rs.lh = LH_OPTIONS[(LH_OPTIONS.indexOf(rs.lh) + 1) % LH_OPTIONS.length]; saveReaderSettings(rs); applyReaderSettings(rs); });
+  // 恢复默认：字号 / 行距回到 READER_DEFAULT（19px / 1.8）。主题与自动滚动速度保持不动，
+  // 免得夜里点一下突然变回日间白底。
+  let fsResetTimer = 0;
+  bind('fsReset', () => {
+    rs.fs = READER_DEFAULT.fs;
+    rs.lh = READER_DEFAULT.lh;
+    saveReaderSettings(rs);
+    applyReaderSettings(rs);
+    const btn = document.getElementById('fsReset');
+    if (btn) {
+      btn.textContent = '已恢复';
+      clearTimeout(fsResetTimer);
+      fsResetTimer = setTimeout(() => { btn.textContent = '恢复默认'; }, 1200);
+    }
+  });
   const setTheme = (t) => () => { rs.theme = t; saveReaderSettings(rs); applyReaderSettings(rs); markTheme(); };
   bind('themeDay', setTheme('day'));
   bind('themeNight', setTheme('night'));
   bind('themeEye', setTheme('eye'));
+
+  // ---------- 自动滚动 ----------
+  // rAF + 整数像素步进：低速时每帧位移不足 1px，若直接滚小数位置会被取整成 0
+  // （看着像没动），这里把余量攒起来，够 1px 再滚一步。
+  const asAtBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  function asTick(ts) {
+    if (!asRunning) return;
+    if (!asLast) asLast = ts;
+    const dt = Math.min(100, ts - asLast); // 掉帧 / 切后台回来不补一大段
+    asLast = ts;
+    asAcc += (AS_SPEEDS[asLevel] * dt) / 1000;
+    const step = Math.floor(asAcc);
+    if (step > 0) {
+      asAcc -= step;
+      window.scrollBy(0, step);
+    }
+    if (asAtBottom()) { stopAutoScroll(true); return; } // 滚到本章末尾：停，控制条留着
+    asRaf = requestAnimationFrame(asTick);
+  }
+  function startAutoScroll() {
+    const bar = asEl('asBar');
+    if (bar) bar.hidden = false;
+    document.body.classList.add('as-on');
+    if (asRunning) return;
+    asLast = 0; asAcc = 0;
+    asRunning = true;
+    syncAsUI();
+    if (asAtBottom()) { stopAutoScroll(true); return; } // 已经在末尾：只亮出控制条
+    asRaf = requestAnimationFrame(asTick);
+  }
+  const toggleAutoScroll = () => (asRunning ? stopAutoScroll(true) : startAutoScroll());
+  const bumpAs = (d) => {
+    asLevel = Math.max(0, Math.min(AS_SPEEDS.length - 1, asLevel + d));
+    rs.as = AS_SPEEDS[asLevel];
+    saveReaderSettings(rs); // 速度随 reader 设置进本地数据 + 云同步
+    syncAsUI();
+  };
+  // 老数据没有 as，或档位表变了：取最接近的一档
+  if (Number(rs.as) > 0) {
+    let best = 0;
+    AS_SPEEDS.forEach((v, i) => {
+      if (Math.abs(v - rs.as) < Math.abs(AS_SPEEDS[best] - rs.as)) best = i;
+    });
+    asLevel = best;
+  }
+  const asBtn = asEl('asBtn');
+  if (asBtn) asBtn.addEventListener('click', toggleAutoScroll);
+  const asSlower = asEl('asSlower');
+  if (asSlower) asSlower.addEventListener('click', () => bumpAs(-1));
+  const asFaster = asEl('asFaster');
+  if (asFaster) asFaster.addEventListener('click', () => bumpAs(1));
+  const asPlay = asEl('asPlay');
+  if (asPlay) asPlay.addEventListener('click', toggleAutoScroll);
+  const asClose = asEl('asClose');
+  if (asClose) asClose.addEventListener('click', () => stopAutoScroll(false));
+  syncAsUI();
+  // 手动滑动 / 滚轮 = 接管：先停下，避免和 rAF 抢滚动条；控制条留着可点 ▶ 继续
+  const asInterrupt = (e) => {
+    if (!asRunning) return;
+    if (e && e.target && e.target.closest && e.target.closest('#asBar')) return; // 点控制条不算
+    stopAutoScroll(true);
+  };
+  window.addEventListener('touchmove', asInterrupt, { passive: true });
+  window.addEventListener('wheel', asInterrupt, { passive: true });
+  // 切后台 rAF 会暂停，回来重置时间基准
+  document.addEventListener('visibilitychange', () => { if (document.hidden && asRunning) stopAutoScroll(true); });
 
   // 键盘翻页
   window.addEventListener('keydown', (e) => {
